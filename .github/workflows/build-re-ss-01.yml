@@ -1,0 +1,261 @@
+name: iStoreOS 25.12 RE-SS-01 + rtp2httpd 云编译
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-re-ss-01.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: 检出载体仓库
+        uses: actions/checkout@v4
+
+      - name: 克隆 iStoreOS 25.12 源码并注入 rtp2httpd feed
+        run: |
+          git clone --depth 1 -b sync/istoreos-25.12-20260910 \
+            https://github.com/natserver/istoreos.git src
+          cd src
+          printf '\n# IPTV multicast to unicast\nsrc-git rtp2httpd https://github.com/stackia/rtp2httpd.git\n' >> feeds.conf.default
+          tail -5 feeds.conf.default
+
+      - name: 释放磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/graalvm /usr/local/.ghcup \
+            /usr/local/share/powershell /usr/local/share/chromium \
+            /usr/local/lib/node_modules /opt/az /usr/share/swift || true
+          sudo docker image prune --all --force || true
+          sudo apt-get clean || true
+          df -hT /
+
+      - name: 创建交换分区
+        continue-on-error: true
+        run: |
+          sudo fallocate -l 8G /mnt/openwrt-swap || sudo dd if=/dev/zero of=/mnt/openwrt-swap bs=1M count=8192
+          sudo chmod 600 /mnt/openwrt-swap
+          sudo mkswap /mnt/openwrt-swap
+          sudo swapon /mnt/openwrt-swap
+          free -h
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev pahole llvm python3 python3-pip \
+            python3-setuptools python3-dev rsync unzip zlib1g-dev file wget \
+            subversion patch vim-common quilt asciidoc autoconf automake \
+            libtool-bin ccache libltdl-dev libglib2.0-dev libgmp-dev \
+            libmpfr-dev libmpc-dev libelf-dev zstd squashfs-tools
+          sudo apt-get clean
+
+      - name: 更新 Feeds
+        working-directory: src
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          echo "::group::rtp2httpd 是否就绪"
+          ./scripts/feeds list -n | grep -E 'rtp2httpd' || echo "警告：未找到 rtp2httpd 包"
+          echo "::endgroup::"
+
+      - name: 生成 .config
+        working-directory: src
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_qualcommax=y
+          CONFIG_TARGET_qualcommax_ipq60xx=y
+          CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y
+          CONFIG_TARGET_ROOTFS_SQUASHFS=y
+          CONFIG_KERNEL_BUILD_USER="563617356"
+          CONFIG_KERNEL_BUILD_DOMAIN="github-actions"
+
+          CONFIG_PACKAGE_luci-app-store=y
+          CONFIG_PACKAGE_quickstart=y
+          CONFIG_PACKAGE_luci-app-quickstart=y
+          CONFIG_PACKAGE_luci-i18n-quickstart-zh-cn=y
+          CONFIG_PACKAGE_taskd=y
+          CONFIG_PACKAGE_luci-lib-taskd=y
+          CONFIG_PACKAGE_luci-lib-xterm=y
+          CONFIG_PACKAGE_shadow-utils=y
+          CONFIG_PACKAGE_shadow-useradd=y
+          CONFIG_PACKAGE_mount-utils=y
+          CONFIG_PACKAGE_block-mount=y
+          CONFIG_PACKAGE_lsblk=y
+          CONFIG_PACKAGE_e2fsprogs=y
+          CONFIG_PACKAGE_parted=y
+          CONFIG_PACKAGE_smartmontools=y
+          CONFIG_PACKAGE_smartd=y
+          CONFIG_PACKAGE_smartmontools-drivedb=y
+          CONFIG_PACKAGE_mdadm=y
+          CONFIG_PACKAGE_ip-full=y
+          CONFIG_PACKAGE_bash=y
+
+          CONFIG_PACKAGE_luci-theme-argon=y
+          CONFIG_PACKAGE_luci-app-argon-config=y
+
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-app-firewall=y
+          CONFIG_PACKAGE_luci-app-package-manager=y
+          CONFIG_PACKAGE_luci-compat=y
+          CONFIG_PACKAGE_ttyd=y
+          CONFIG_PACKAGE_luci-app-ttyd=y
+
+          CONFIG_PACKAGE_blkid=y
+          CONFIG_PACKAGE_kmod-usb-storage=y
+          CONFIG_PACKAGE_kmod-usb-storage-uas=y
+          CONFIG_PACKAGE_usb-storage-utils=y
+          CONFIG_PACKAGE_kmod-fs-vfat=y
+          CONFIG_PACKAGE_kmod-fs-exfat=y
+          CONFIG_PACKAGE_kmod-fs-f2fs=y
+          CONFIG_PACKAGE_kmod-fs-ext4=y
+          CONFIG_PACKAGE_kmod-fs-ntfs3=y
+          CONFIG_PACKAGE_mkf2fs=y
+          CONFIG_PACKAGE_f2fsck=y
+          CONFIG_PACKAGE_ntfs3-mount=y
+          CONFIG_PACKAGE_luci-app-hd-idle=y
+          CONFIG_PACKAGE_luci-app-samba4=y
+          CONFIG_PACKAGE_samba4-server=y
+          CONFIG_PACKAGE_samba4-libs=y
+          CONFIG_PACKAGE_luci-app-ksmbd=y
+          CONFIG_PACKAGE_ksmbd-server=y
+          CONFIG_PACKAGE_webdavfs=y
+          CONFIG_PACKAGE_luci-app-nfs=y
+          CONFIG_PACKAGE_luci-app-cifs-mount=y
+          CONFIG_PACKAGE_luci-app-minidlna=y
+          CONFIG_PACKAGE_minidlna=y
+
+          CONFIG_PACKAGE_luci-app-wol=y
+          CONFIG_PACKAGE_luci-app-upnp=y
+          CONFIG_PACKAGE_luci-app-ddns=y
+          CONFIG_PACKAGE_luci-app-dockerman=y
+          CONFIG_PACKAGE_docker=y
+          CONFIG_PACKAGE_dockerd=y
+          CONFIG_PACKAGE_luci-app-filetransfer=y
+          CONFIG_PACKAGE_luci-lib-fs=y
+          CONFIG_PACKAGE_luci-app-tn-netports=y
+
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_tar=y
+          CONFIG_PACKAGE_gzip=y
+          CONFIG_PACKAGE_xz-utils=y
+          CONFIG_PACKAGE_unzip=y
+          CONFIG_PACKAGE_ca-bundle=y
+
+          CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-samba4-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-ksmbd-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-dockerman-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-ddns-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-wol-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-minidlna-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-argon-config-zh-cn=y
+
+          CONFIG_DEVEL=y
+          CONFIG_BPF_TOOLCHAIN_HOST=y
+          CONFIG_KERNEL_DEBUG_INFO=y
+          CONFIG_KERNEL_DEBUG_INFO_BTF=y
+          CONFIG_KERNEL_CGROUPS=y
+          CONFIG_KERNEL_CGROUP_BPF=y
+          CONFIG_KERNEL_BPF_EVENTS=y
+          CONFIG_KERNEL_XDP_SOCKETS=y
+          CONFIG_PACKAGE_kmod-xdp-sockets-diag=y
+          CONFIG_PACKAGE_kmod-sched-core=y
+          CONFIG_PACKAGE_kmod-sched-bpf=y
+          CONFIG_PACKAGE_kmod-veth=y
+          CONFIG_PACKAGE_kmod-dummy=y
+          CONFIG_PACKAGE_v2ray-geoip=y
+          CONFIG_PACKAGE_v2ray-geosite=y
+          CONFIG_PACKAGE_zoneinfo-asia=y
+          CONFIG_PACKAGE_kmod-tun=y
+          CONFIG_PACKAGE_kmod-inet-diag=y
+          CONFIG_PACKAGE_kmod-nft-socket=y
+          CONFIG_PACKAGE_kmod-nft-tproxy=y
+          CONFIG_PACKAGE_kmod-nf-socket=y
+          CONFIG_PACKAGE_kmod-nf-tproxy=y
+          CONFIG_PACKAGE_yq=y
+
+          CONFIG_PACKAGE_rtp2httpd=y
+          CONFIG_PACKAGE_luci-app-rtp2httpd=y
+          CONFIG_PACKAGE_luci-i18n-rtp2httpd-zh-cn=y
+          EOF
+
+      - name: defconfig 与关键包校验
+        working-directory: src
+        run: |
+          make defconfig
+          grep -q '^CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y' .config || { echo "::error::机型未选中"; exit 1; }
+          for p in quickstart luci-app-quickstart luci kmod-tun rtp2httpd luci-app-rtp2httpd; do
+            if grep -q "^CONFIG_PACKAGE_${p}=y" .config; then
+              echo "ok $p"
+            else
+              echo "::error::关键包 $p 在 defconfig 后丢失"; exit 1
+            fi
+          done
+
+      - name: 预下载源码
+        working-directory: src
+        run: |
+          make download -j8 || make download -j1 V=s
+          find dl -size -1024c -type f -delete
+          make download -j8 || true
+
+      - name: 编译
+        working-directory: src
+        run: |
+          set -o pipefail
+          make -j$(nproc) 2>&1 | tee build.log || make -j1 V=s 2>&1 | tee -a build.log
+
+      - name: 校验产物
+        working-directory: src
+        run: |
+          OUT=bin/targets/qualcommax/ipq60xx
+          ls -lh $OUT/*.bin || true
+          ls $OUT/*jdcloud*squashfs-sysupgrade.bin >/dev/null || { echo "::error::未生成 sysupgrade"; exit 1; }
+          MANIFEST=$(ls $OUT/*jdcloud*.manifest | head -1)
+          grep -q '^rtp2httpd ' "$MANIFEST" || { echo "::error::rtp2httpd 未进入固件"; exit 1; }
+          echo "rtp2httpd 已编入固件"
+          grep -E '^(rtp2httpd|luci-app-rtp2httpd|quickstart|kmod-tun)' "$MANIFEST"
+
+      - name: 上传 Artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: istoreos-ress01-rtp2httpd
+          path: src/bin/targets/qualcommax/ipq60xx/*.bin
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: 发布 Release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: rel-ress01-iptv-${{ github.run_number }}
+          name: iStoreOS 25.12 RE-SS-01 IPTV 版（含 rtp2httpd）
+          body: |
+            iStoreOS 25.12 for 京东云亚瑟 AX1800 Pro（RE-SS-01 / IPQ6000 / eMMC）
+
+            本次新增：rtp2httpd（组播转单播，LuCI 在服务 - rtp2httpd）
+
+            配套：光猫 IPTV 口接 LAN4，LuCI 新建接口 iptv（DHCP/PPPoE，网关跃点 20，defaultroute=0），rtp2httpd 上游接口选 iptv，播放地址 http://路由器IP:5140/udp/组播地址。
+
+            刷机顺序：12M U-Boot - 2GB GPT - factory.bin - sysupgrade.bin
+          files: |
+            src/bin/targets/qualcommax/ipq60xx/*.bin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
